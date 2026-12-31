@@ -1,0 +1,6 @@
+{
+  "name": "AI Academy by Shreyas",
+  "description": "Independent AI education platform taught by Shreyas with structured lessons, instructor presentations, hands-on assignments, saved student progress, and verifiable certificates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

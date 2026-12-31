@@ -1,0 +1,263 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Reusable primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 120
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidUrlOrEmpty(url) {
+      return url is string && url.size() <= 300
+        && (url.size() == 0 || url.matches('^https?://[^\\s]+$'));
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'madihalli.rani90@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ------------------------------------------------------------------
+    // Entity validation blueprints
+    // ------------------------------------------------------------------
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'goal', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && isValidEmail(data.email)
+        && (!('goal' in data) || (data.goal is string && data.goal.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModuleProgress(data, uid, moduleId) {
+      return data.keys().hasAll(['userId', 'moduleId', 'completedLessons', 'quizPassed', 'notes', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'moduleId', 'completedLessons', 'quizPassed', 'notes', 'updatedAt'])
+        && data.userId is string && data.userId == uid && isValidId(data.userId)
+        && data.moduleId is string && data.moduleId == moduleId && moduleId.size() <= 48 && isValidId(data.moduleId)
+        && data.completedLessons is list && data.completedLessons.size() <= 10
+        && (data.completedLessons.size() == 0 || (data.completedLessons[0] is string && data.completedLessons[0].size() <= 64))
+        && data.quizPassed is bool
+        && data.notes is string && data.notes.size() <= 2000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectSubmission(data, uid, assignmentId) {
+      return data.keys().hasAll(['userId', 'assignmentId', 'title', 'summary', 'resourceUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'assignmentId', 'title', 'summary', 'resourceUrl', 'status', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == uid && isValidId(data.userId)
+        && data.assignmentId is string && data.assignmentId == assignmentId && assignmentId.size() <= 48 && isValidId(data.assignmentId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 2000
+        && isValidUrlOrEmpty(data.resourceUrl)
+        && data.status in ['draft', 'submitted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPrompt(data, uid, promptId) {
+      return data.keys().hasAll(['userId', 'promptId', 'scenario', 'role', 'context', 'task', 'constraints', 'outputFormat', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'promptId', 'scenario', 'role', 'context', 'task', 'constraints', 'outputFormat', 'createdAt'])
+        && data.userId is string && data.userId == uid && isValidId(data.userId)
+        && data.promptId is string && data.promptId == promptId && promptId.size() <= 64 && isValidId(data.promptId)
+        && data.scenario is string && data.scenario.size() >= 2 && data.scenario.size() <= 80
+        && data.role is string && data.role.size() <= 240
+        && data.context is string && data.context.size() <= 600
+        && data.task is string && data.task.size() >= 5 && data.task.size() <= 600
+        && data.constraints is string && data.constraints.size() <= 400
+        && data.outputFormat is string && data.outputFormat.size() <= 240
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCertificateId(certId) {
+      return certId is string
+        && certId.size() >= 14
+        && certId.size() <= 24
+        && certId.matches('^AIAS-[0-9]{4}-[A-Z0-9]{4,8}$');
+    }
+
+    function isValidCertificate(data, certId) {
+      return data.keys().hasAll(['certificateId', 'ownerId', 'studentName', 'courseTitle', 'modulesCompleted', 'projectsSubmitted', 'status', 'issuedAt'])
+        && data.keys().hasOnly(['certificateId', 'ownerId', 'studentName', 'courseTitle', 'modulesCompleted', 'projectsSubmitted', 'status', 'issuedAt'])
+        && isValidCertificateId(data.certificateId)
+        && data.certificateId == certId
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 80
+        && data.courseTitle == 'AI Practitioner Program'
+        && data.modulesCompleted is number && data.modulesCompleted == 7
+        && data.projectsSubmitted is number && data.projectsSubmitted >= 1 && data.projectsSubmitted <= 20
+        && data.status == 'valid'
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidInquiry(data) {
+      return data.keys().hasAll(['name', 'email', 'interest', 'message', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'interest', 'message', 'createdAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && isValidEmail(data.email)
+        && data.interest in ['AI Practitioner Cohort', 'Self-Paced Track', 'Team Workshop', 'General Question']
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Admins collection (read-only lookup, managed out-of-band)
+    // ------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && isOwner(adminUid);
+      allow list, create, update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Private student profiles & learning records (PII isolated)
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'goal', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Per-module progress and study notes
+      match /progress/{moduleId} {
+        allow get: if isValidId(userId) && isValidId(moduleId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(moduleId)
+          && isVerifiedOwner(userId)
+          && isValidModuleProgress(incoming(), userId, moduleId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(moduleId)
+          && isVerifiedOwner(userId)
+          && isValidModuleProgress(incoming(), userId, moduleId)
+          && incoming().userId == existing().userId
+          && incoming().moduleId == existing().moduleId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['completedLessons', 'quizPassed', 'notes', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // Assignment & capstone submissions
+      match /submissions/{assignmentId} {
+        allow get: if isValidId(userId) && isValidId(assignmentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(assignmentId)
+          && isVerifiedOwner(userId)
+          && isValidProjectSubmission(incoming(), userId, assignmentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(assignmentId)
+          && isVerifiedOwner(userId)
+          && isValidProjectSubmission(incoming(), userId, assignmentId)
+          && incoming().userId == existing().userId
+          && incoming().assignmentId == existing().assignmentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'resourceUrl', 'status', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(assignmentId) && isVerifiedOwner(userId);
+      }
+
+      // Saved Prompt Workshop entries
+      match /prompts/{promptId} {
+        allow get: if isValidId(userId) && isValidId(promptId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == userId;
+
+        allow create: if isValidId(userId) && isValidId(promptId)
+          && isVerifiedOwner(userId)
+          && isValidSavedPrompt(incoming(), userId, promptId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(promptId) && isVerifiedOwner(userId);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Publicly verifiable certificates (no PII stored)
+    // ------------------------------------------------------------------
+    match /certificates/{certificateId} {
+      // Exact-ID lookup is intentionally public so QR scans work for employers/peers
+      allow get: if isValidCertificateId(certificateId);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isValidCertificateId(certificateId)
+        && isVerified()
+        && isValidCertificate(incoming(), certificateId)
+        && incoming().issuedAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Contact & cohort inquiries (write-only for visitors, read for admin)
+    // ------------------------------------------------------------------
+    match /inquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(inquiryId)
+        && isValidInquiry(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}
